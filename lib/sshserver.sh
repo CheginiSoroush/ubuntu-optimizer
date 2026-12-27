@@ -236,12 +236,14 @@ ssh_server_setup() {
                 if printf '%s' "$_ufw" | grep -qiE "OpenSSH|22/tcp"; then
                     info "UFW is active and OpenSSH is already allowed."
                 else
-                    confirm_action "UFW is active but port 22 is closed — allow OpenSSH in the firewall?" \
-                        || { warn "Skipped the firewall change — SSH may be unreachable from other machines."; }
-                    if sudo ufw allow OpenSSH > /dev/null 2>&1; then
-                        success "UFW now allows OpenSSH."
+                    if confirm_action "UFW is active but port 22 is closed — allow OpenSSH in the firewall?"; then
+                        if sudo ufw allow OpenSSH > /dev/null 2>&1; then
+                            success "UFW now allows OpenSSH."
+                        else
+                            warn "Could not add the UFW rule — allow it by hand:  sudo ufw allow OpenSSH"
+                        fi
                     else
-                        warn "Could not add the UFW rule — allow it by hand:  sudo ufw allow OpenSSH"
+                        warn "Skipped the firewall change — SSH may be unreachable from other machines."
                     fi
                 fi
                 ;;

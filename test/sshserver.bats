@@ -329,6 +329,23 @@ run_uo() {
     grep -q "Failed to enable unit: Unit ssh.service is masked" "$MSG_LOG"
 }
 
+@test "ssh_server_setup: declining the firewall prompt does NOT open the port" {
+    export SS_STUB_PORT="22"
+    export UFW_STUB="active-closed"
+    # accept the install prompt, decline only the firewall one
+    confirm_action() { case "$1" in *firewall*) return 1 ;; *) return 0 ;; esac; }
+    MSG_LOG="$TEST_HOME/msg.log"
+    header() { :; }
+    info() { printf '%s\n' "$*" >> "$MSG_LOG"; }
+    success() { printf '%s\n' "$*" >> "$MSG_LOG"; }
+    warn() { printf '%s\n' "$*" >> "$MSG_LOG"; }
+    run ssh_server_setup
+    [ "$status" -eq 0 ]
+    ! grep -q "ufw allow" "$SUDO_LOG"
+    grep -q "Skipped the firewall change" "$MSG_LOG"
+    ! grep -q "UFW now allows OpenSSH." "$MSG_LOG"
+}
+
 @test "ssh_server_setup: inactive UFW → no firewall call, explains why" {
     export SS_STUB_PORT="22"
     export UFW_STUB="inactive"
