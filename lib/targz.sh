@@ -114,9 +114,9 @@ pick_executable() {   # $1=package dir  $2=app name  → output: SELECTED_EXEC
 # lib_pkg_candidates() — map a missing library to deb package candidates
 #
 # Prints one or more candidate package names for a library reported missing
-# by ldd; several names cover different Ubuntu releases (the 24.04 t64
-# transition renamed many library packages). The first candidate that apt
-# can actually install wins.
+# by the dependency check (binary_missing_libs); several names cover
+# different Ubuntu releases (the 24.04 t64 transition renamed many library
+# packages). The first candidate that apt can actually install wins.
 #
 # Arguments: $1 — library file name (e.g. libwebkit2gtk-4.1.so.0)
 # ───────────────────────────────────────────────────────────────────────────────
@@ -138,21 +138,101 @@ lib_pkg_candidates() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────────
+# binary_lib_walk() — every shared library an ELF binary needs, WITHOUT
+#                     executing anything
+#
+# ldd answers this question by running the binary's dynamic loader — on a
+# downloaded binary that is untrusted code execution (the classic "ldd
+# spawns a shell" footgun; CVE-2019-5717-class). readelf instead reads the
+# NEEDED entries statically, and resolution happens exactly where the
+# loader would look: the ldconfig cache (the standard directories) and the
+# binary's own RPATH/RUNPATH with $ORIGIN expanded. The walk is transitive
+# — each resolved library's NEEDED entries are followed the same way, so
+# a GUI toolkit pulled in indirectly is seen just like ldd saw it.
+#
+# Prints one "<lib>\t<path>" line per unique library, the path empty when
+# the library resolves nowhere; scripts, static binaries and machines
+# without binutils print nothing (graceful, never an error).
+#
+# Arguments: $1 — executable path
+# ───────────────────────────────────────────────────────────────────────────────
+binary_lib_walk() {   # $1=executable → stdout: "<lib>\t<path>" lines
+    local bin="$1" cache queue lib path rpath origin dir
+    command -v readelf > /dev/null 2>&1 || return 0
+
+    mapfile -t queue < <(readelf -d "$bin" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]$/\1/p')
+    [ "${#queue[@]}" -gt 0 ] || return 0
+
+    # RPATH/RUNPATH: "$ORIGIN" means the directory of the binary being read
+    rpath=$(readelf -d "$bin" 2>/dev/null \
+            | awk '/\(RPATH\)|\(RUNPATH\)/ { match($0, /\[[^]]*\]/)
+                    print substr($0, RSTART + 1, RLENGTH - 2); exit }')
+    origin=$(dirname "$bin")
+    cache=$(ldconfig -p 2>/dev/null)
+
+    local -A seen
+    while [ "${#queue[@]}" -gt 0 ]; do
+        lib="${queue[0]}"
+        queue=("${queue[@]:1}")
+        [ -n "${seen[$lib]+x}" ] && continue
+        seen[$lib]=1
+
+        path=$(printf '%s\n' "$cache" \
+               | awk -v l="$lib" '$1 == l { for (i = 2; i <= NF; i++)
+                                           if ($(i - 1) == "=>") { print $i; exit } }')
+        if [ -z "$path" ] && [ -n "$rpath" ]; then
+            local dirs
+            IFS=: read -r -a dirs <<< "$rpath"
+            for dir in "${dirs[@]}"; do
+                dir="${dir//\$ORIGIN/$origin}"
+                if [ -f "$dir/$lib" ]; then
+                    path="$dir/$lib"
+                    break
+                fi
+            done
+        fi
+
+        printf '%s\t%s\n' "$lib" "$path"
+        if [ -n "$path" ]; then
+            mapfile -t -O "${#queue[@]}" queue \
+                < <(readelf -d "$path" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]$/\1/p')
+        fi
+    done
+    return 0
+}
+
+# ───────────────────────────────────────────────────────────────────────────────
+# binary_missing_libs() — the shared libraries the loader would NOT find
+#
+# The unresolvable subset of binary_lib_walk's output: libraries that are
+# neither in the ldconfig cache nor in the binary's RPATH/RUNPATH. This is
+# the readelf replacement for the old `ldd <bin> | grep "not found"` probe.
+#
+# Arguments: $1 — executable path
+# Prints:    missing library names, one per line (empty when all resolve)
+# ───────────────────────────────────────────────────────────────────────────────
+binary_missing_libs() {   # $1=executable → stdout: missing lib names
+    binary_lib_walk "$1" | awk -F'\t' '$2 == "" { print $1 }'
+    return 0
+}
+
+# ───────────────────────────────────────────────────────────────────────────────
 # fix_binary_deps() — detect and auto-install missing shared libraries
 #
-# Runs ldd on the executable and installs each missing library through the
-# lib_pkg_candidates mapping; when the target is a launcher script, the
-# real binary (same name + .bin, the Electron layout) next to it is checked
-# instead. A dependency failure only warns — the install itself continues,
-# and the user is told which libraries are still missing and how to look
-# for them.
+# Inspects the executable with readelf (binary_missing_libs — nothing is
+# ever executed, unlike the old ldd probe) and installs each missing
+# library through the lib_pkg_candidates mapping; when the target is a
+# launcher script, the real binary (same name + .bin, the Electron layout)
+# next to it is checked instead. A dependency failure only warns — the
+# install itself continues, and the user is told which libraries are still
+# missing and how to look for them.
 #
 # Arguments: $1 — executable path
 # Returns:   0 — all dependencies satisfied (or nothing was missing)
 #            1 — libraries are still missing after the install attempt
 # ───────────────────────────────────────────────────────────────────────────────
 fix_binary_deps() {   # $1 = executable path
-    local bin="$1" out missing lib pkg sibling
+    local bin="$1" missing lib pkg sibling
     # If the file is a launcher script, the real binary (.bin) next to it is checked
     if head -c 2 "$bin" 2>/dev/null | grep -q '#!'; then
         sibling=$(find "$(dirname "$bin")" -maxdepth 1 -type f \
@@ -160,10 +240,7 @@ fix_binary_deps() {   # $1 = executable path
         [ -n "$sibling" ] && bin="$sibling"
     fi
 
-    out=$(ldd "$bin" 2>&1)
-    echo "$out" | grep -q "not a dynamic executable" && return 0
-
-    missing=$(echo "$out" | grep "not found" | awk '{print $1}' | sort -u)
+    missing=$(binary_missing_libs "$bin")
     [ -z "$missing" ] && return 0
 
     warn "These libraries are missing from the system:"
@@ -181,7 +258,7 @@ fix_binary_deps() {   # $1 = executable path
         done
     done
 
-    missing=$(ldd "$bin" 2>/dev/null | grep "not found" | awk '{print $1}' | sort -u)
+    missing=$(binary_missing_libs "$bin")
     if [ -z "$missing" ]; then
         success "All dependencies are satisfied."
         return 0
@@ -567,13 +644,72 @@ install_targz_cli() {
 # ── AppImage installer ─────────────────────────────────────────────────────────
 
 # ───────────────────────────────────────────────────────────────────────────────
+# appimage_squashfs_offset() — locate the embedded squashfs of a type-2 AppImage
+#
+# A type-2 AppImage is an ELF runtime with a squashfs image appended to it.
+# The offset is found WITHOUT executing the runtime (both --appimage-extract
+# and --appimage-offset run it — untrusted code from a downloaded file): the
+# file is scanned for the squashfs magic ("hsqs") and every candidate is
+# validated statically by unsquashfs's superblock reader (-s). Validation
+# matters: "hsqs" also occurs inside the runtime's own bytes (observed on
+# real AppImages), and only the true image start parses as a superblock.
+#
+# Arguments: $1 — AppImage path
+# Prints:    the byte offset of the squashfs, or nothing when there is none
+# ───────────────────────────────────────────────────────────────────────────────
+appimage_squashfs_offset() {   # $1=AppImage → stdout: squashfs offset (or empty)
+    local f="$1" off
+    while IFS= read -r off; do
+        if unsquashfs -s -o "$off" "$f" > /dev/null 2>&1; then
+            printf '%s' "$off"
+            return 0
+        fi
+    done < <(grep -aob 'hsqs' "$f" 2>/dev/null | cut -d: -f1)
+    return 0
+}
+
+# ───────────────────────────────────────────────────────────────────────────────
+# appimage_extract_icon() — the icon inside an AppImage, WITHOUT running it
+#
+# The desktop entry wants the app's real icon. The old flow executed the
+# AppImage runtime ("--appimage-extract") to unpack the squashfs — arbitrary
+# code execution with a downloaded file. The same bytes are now read
+# statically: appimage_squashfs_offset() locates the image, `unsquashfs -o`
+# extracts it, and the largest .png/.svg becomes the icon (the previous
+# selection rule, unchanged). squashfs-tools is installed on demand when
+# missing (the check_package_arch pattern) and every failure path degrades
+# to "no icon" — exactly what a failed --appimage-extract produced before,
+# so an install can never break over the icon.
+#
+# Arguments: $1 — AppImage path
+#            $2 — extraction workdir (owned and cleaned by the caller)
+# Prints:    the chosen icon file path, or nothing when no icon was found
+# ───────────────────────────────────────────────────────────────────────────────
+appimage_extract_icon() {   # $1=AppImage  $2=workdir → stdout: icon path (or empty)
+    local appimage="$1" workdir="$2" off found_icon
+
+    command -v unsquashfs > /dev/null 2>&1 || sudo apt install -y squashfs-tools > /dev/null 2>&1
+    command -v unsquashfs > /dev/null 2>&1 || return 0
+
+    off=$(appimage_squashfs_offset "$appimage")
+    [ -n "$off" ] || return 0
+    unsquashfs -no-progress -o "$off" -d "$workdir/root" "$appimage" > /dev/null 2>&1 || return 0
+
+    found_icon=$(find "$workdir" -type f \( -iname "*.png" -o -iname "*.svg" \) \
+                 -printf '%s %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
+    [ -n "$found_icon" ] && printf '%s\n' "$found_icon"
+    return 0
+}
+
+# ───────────────────────────────────────────────────────────────────────────────
 # appimage_install_from_file() — install an AppImage file
 #
 # Copies the AppImage to /opt/<name>/<name>.AppImage, makes it executable,
 # creates the /usr/local/bin symlink and a desktop entry. AppImages are
 # self-contained — no extraction or dependency resolution is needed — so
 # only libfuse2 (absent on Ubuntu 24.04+) is ensured beforehand; the icon
-# is mined from the embedded squashfs when possible. Also reused by
+# is read from the embedded squashfs statically (appimage_extract_icon —
+# the AppImage is never executed). Also reused by
 # lib/github.sh for downloaded release assets.
 #
 # Globals:   UO_AUTO — read; "1" replaces an existing install without asking
@@ -640,31 +776,27 @@ appimage_install_from_file() {   # $1=AppImage path  $2=app name
     sudo ln -sf "$appimage_file" "/usr/local/bin/$name"
     success "Command: /usr/local/bin/$name"
 
-    # Desktop entry — try to extract from AppImage, fallback to generic
+    # Desktop entry — icon from the embedded squashfs, extracted WITHOUT
+    # executing the AppImage (appimage_extract_icon); fallback to generic
     local desktop_file="/usr/share/applications/$name.desktop"
-    local icon="applications-other"
+    local icon="applications-other" found_icon=""
     local tmp_extract
     tmp_extract=$(mktemp -d)
-    if (cd "$tmp_extract" && "$appimage_file" --appimage-extract > /dev/null 2>&1); then
-        # Find icon from the extracted squashfs-root
-        local found_icon
-        found_icon=$(find "$tmp_extract" -type f \( -iname "*.png" -o -iname "*.svg" \) \
-                     -printf '%s %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
-        if [ -n "$found_icon" ]; then
-            # Keep the real extension — an SVG renamed to .png breaks icon lookups
-            local icon_ext
-            case "${found_icon,,}" in
-                *.svg) icon_ext=".svg" ;;
-                *)     icon_ext=".png" ;;
-            esac
-            sudo mkdir -p /usr/local/share/icons
-            if sudo cp "$found_icon" "/usr/local/share/icons/$name$icon_ext" 2>/dev/null \
-               && [ -f "/usr/local/share/icons/$name$icon_ext" ]; then
-                icon="$name"
-            fi
+    found_icon=$(appimage_extract_icon "$appimage_file" "$tmp_extract")
+    rm -rf "$tmp_extract"
+    if [ -n "$found_icon" ]; then
+        # Keep the real extension — an SVG renamed to .png breaks icon lookups
+        local icon_ext
+        case "${found_icon,,}" in
+            *.svg) icon_ext=".svg" ;;
+            *)     icon_ext=".png" ;;
+        esac
+        sudo mkdir -p /usr/local/share/icons
+        if sudo cp "$found_icon" "/usr/local/share/icons/$name$icon_ext" 2>/dev/null \
+           && [ -f "/usr/local/share/icons/$name$icon_ext" ]; then
+            icon="$name"
         fi
     fi
-    rm -rf "$tmp_extract"
 
     printf '%s\n' \
         '[Desktop Entry]' \

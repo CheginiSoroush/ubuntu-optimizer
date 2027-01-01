@@ -6,7 +6,7 @@
 #   Function level: lib/common.sh + targz/appmgmt/github +
 #   doctor.sh sourced into the test shell with a temp HOME, so
 #   REGISTRY_DB/GITHUB_DB and every repair target live in the
-#   sandbox. External tools (ldd, file, dpkg, dpkg-query) are
+#   sandbox. External tools (readelf, ldconfig, file, dpkg, dpkg-query) are
 #   PATH stubs; the unfixable flows are chosen so the module
 #   never reaches its sudo repair steps (no /usr/local/bin or
 #   desktop-file writes outside the temp HOME can happen).
@@ -58,18 +58,30 @@ make_tool() {   # $1=dir  $2=name  (executable no-op stub)
     chmod +x "$1/$2"
 }
 
-write_ldd_stub() {
-    # Keyed on the file basename: *static* → not dynamic, *gui* → GUI libs
-    cat > "$STUB_BIN/ldd" << 'EOF'
+write_readelf_stub() {
+    # Keyed on the file basename (readelf -d shape, the post-audit dependency
+    # language): *static* → no dynamic section, *gui* → a GUI library,
+    # everything else → plain libc. The ldconfig stub backs the static
+    # resolver (binary_lib_walk) inside doctor_terminal_flag.
+    cat > "$STUB_BIN/readelf" << 'EOF'
 #!/usr/bin/env bash
-case "${1##*/}" in
-    *static*) printf '\tnot a dynamic executable\n' ;;
-    *gui*)    printf '\tlibX11.so.6 => /usr/lib/x86_64-linux-gnu/libX11.so.6\n' ;;
-    *)        printf '\tlibc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6\n' ;;
+[ "${1:-}" = "-d" ] || exit 0
+case "${2##*/}" in
+    *static*) : ;;
+    *gui*)    printf ' (NEEDED)  Shared library: [libX11.so.6]\n' ;;
+    *)        printf ' (NEEDED)  Shared library: [libc.so.6]\n' ;;
 esac
 exit 0
 EOF
-    chmod +x "$STUB_BIN/ldd"
+    chmod +x "$STUB_BIN/readelf"
+    cat > "$STUB_BIN/ldconfig" << 'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = "-p" ] || exit 0
+printf '        libc.so.6 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libc.so.6\n'
+printf '        libX11.so.6 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libX11.so.6\n'
+exit 0
+EOF
+    chmod +x "$STUB_BIN/ldconfig"
 }
 
 write_file_stub() {
@@ -149,14 +161,14 @@ EOF
 
 @test "doctor_terminal_flag classifies TUI/GUI binaries and resolves Electron .bin siblings" {
     load_doctor
-    write_ldd_stub
+    write_readelf_stub
     export PATH="$STUB_BIN:$PATH"
     BINS="$TEST_HOME/bins"; mkdir -p "$BINS"
     printf 'ELF-fake-payload' >  "$BINS/tui-static"    # static non-script → TUI
     printf 'ELF-fake-payload' >  "$BINS/cli-app"       # dynamic, no GUI libs → TUI
     printf 'ELF-fake-payload' >  "$BINS/guiapp"        # dynamic with GUI libs → GUI
-    printf '#!/bin/sh\necho hi\n' > "$BINS/pyscript-static"; chmod +x "$BINS/pyscript-static"  # script, static ldd → GUI-safe
-    printf '#!/bin/sh\necho hi\n' > "$BINS/launcher";        chmod +x "$BINS/launcher"         # plain script, dynamic ldd → TUI
+    printf '#!/bin/sh\necho hi\n' > "$BINS/pyscript-static"; chmod +x "$BINS/pyscript-static"  # script, no dynamic section → GUI-safe
+    printf '#!/bin/sh\necho hi\n' > "$BINS/launcher";        chmod +x "$BINS/launcher"         # plain script, dynamic per stub → TUI
     printf '#!/bin/sh\necho hi\n' > "$BINS/photoapp";        chmod +x "$BINS/photoapp"         # Electron TUI …
     printf 'ELF-fake-payload' >  "$BINS/photoapp.bin"   # … real binary has no GUI libs
     printf '#!/bin/sh\necho hi\n' > "$BINS/guilaunch";       chmod +x "$BINS/guilaunch"        # Electron GUI …

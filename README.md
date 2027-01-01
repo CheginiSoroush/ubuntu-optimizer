@@ -252,7 +252,7 @@ uo --swappiness 10                               # the desktop sweet spot
 
 1. The archive is extracted and the **main executable is detected** (priority: AppImage → name match → single candidate → manual choice) — Electron/JVM helper binaries (`chrome_crashpad_handler`, `jspawnhelper`, …) are automatically skipped
 2. The **package architecture is checked** against your system — wrong downloads (e.g. arm64 on x86_64) are caught *before* install
-3. **Missing dependencies** are discovered with `ldd` and installed automatically
+3. **Missing dependencies** are discovered with `readelf` — statically, never by executing the downloaded binary (`ldd` runs its loader) — and installed automatically
 4. The app lands in `/opt/<name>` with a terminal shortcut and a spec-compliant `.desktop` file
 5. It is registered in the **registry** — so updates find it, and removal cleans up every trace
 
