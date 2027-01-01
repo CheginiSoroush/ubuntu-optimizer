@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [7.18.8] — security audit follow-up: never execute what you inspect
+
+### Security
+- **The GitHub token no longer appears in the process list**: both authenticated paths (`gh_api_get`, `selfupdate_fetch_remote_version`) built `-H "Authorization: Bearer …"` into curl's argv — readable by any `ps` on the machine for the duration of each call. The header now travels through curl's stdin (`-K -`, fed by the shell's builtin `printf`), so it is nobody's command line; verified against the real API (HTTP 200, authenticated 5000/h rate limit). The self-update mechanism is otherwise untouched — same branches, URL, timeouts and parsing.
+- **AppImage installs no longer run the AppImage**: the desktop icon was mined by executing the runtime (`--appimage-extract`) — arbitrary code from a downloaded file. `appimage_squashfs_offset()` now locates the embedded squashfs by scanning for the magic and validating every candidate with `unsquashfs -s` (validation matters: real AppImages carry decoy `hsqs` bytes inside the runtime, and the true image start is not 4096-aligned — both observed on a real AppImage), then `unsquashfs -o` unpacks it statically. `squashfs-tools` installs on demand and every failure degrades to the generic icon — exactly what a failed `--appimage-extract` produced before, so an install can never break over the icon.
+- **`ldd` is replaced by `readelf`**: `ldd` runs the inspected binary's dynamic loader — the classic arbitrary-code-execution footgun on downloaded apps. The new `binary_lib_walk()` reads NEEDED entries statically, resolves them exactly where the loader looks (ldconfig cache + the binary's RPATH/RUNPATH with `$ORIGIN` expanded) and follows the closure transitively, so indirectly-linked GUI toolkits are still detected by `fix_binary_deps()` and the doctor. Machines without binutils degrade to "nothing missing".
+- **CI actions are SHA-pinned with least-privilege permissions**: every `uses:` floated on a mutable tag (`checkout@v4`, `setup-bun@v2`, `upload-pages-artifact@v3`, `deploy-pages@v4`) and is now pinned to the full commit SHA of its latest stable tag; `lint.yml` declares `permissions: contents: read` (website.yml already had the minimal Pages set).
+
+### Fixed
+- **Declining the SSH firewall prompt no longer opens the port** (PR #1, merged after the v7.18.7 tag and unreleased until now): the declined branch only printed a warning and then fell through to `sudo ufw allow OpenSSH` anyway — the allow now runs only inside the confirmed branch.
+
+- Tests **583 → 594** (+11): superblock validation rejecting a decoy `hsqs` offset, magic-less files, static extraction through the computed offset picking the largest icon, the no-unsquashfs degradation, cache/rpath/transitive resolution with the unresolvable library flagged, scripts/static/missing-readelf shapes, `fix_binary_deps` sibling + candidates + install + re-verify, `gh_set_auth` preference shapes, and token-via-stdin-never-argv for both request paths (a recording curl stub). `bats` **594/594** · ShellCheck clean (`-S warning`, CI parity) · `bash -n` clean.
+
 ## [7.18.7] — remote access: `uo --ssh-server` installs, enables and firewalls the OpenSSH server
 
 ### Added

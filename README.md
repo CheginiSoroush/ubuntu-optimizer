@@ -12,10 +12,10 @@ The all-in-one optimization, app-management and repair toolkit —
 
 [![CI](https://github.com/CheginiSoroush/ubuntu-optimizer/actions/workflows/lint.yml/badge.svg)](https://github.com/CheginiSoroush/ubuntu-optimizer/actions/workflows/lint.yml)
 [![Website](https://img.shields.io/website?url=https%3A%2F%2Fcheginisoroush.github.io%2Fubuntu-optimizer&logo=github&label=website)](https://cheginisoroush.github.io/ubuntu-optimizer/)
-[![Version](https://img.shields.io/badge/version-v7.18.7-E95420?logo=ubuntu)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v7.18.8-E95420?logo=ubuntu)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-007EC6)](LICENSE)
 ![ShellCheck](https://img.shields.io/badge/ShellCheck-clean-brightgreen)
-![Tests](https://img.shields.io/badge/bats-582%20%2F%20582-brightgreen)
+![Tests](https://img.shields.io/badge/bats-594%20%2F%20594-brightgreen)
 ![Bash](https://img.shields.io/badge/made%20with-Bash-4EAA25?logo=gnubash&logoColor=white)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/CheginiSoroush/badge.svg)](https://hub.xerj.org/contributors/CheginiSoroush)
 
@@ -187,7 +187,7 @@ Local development & manual builds: [`website/README.md`](website/README.md).
 | `uo --list-apps` · `--snap-clean` | inventory apps · clean old snap revisions |
 | `uo --fixnet` · `--fixnet-run` · `--test` | create · run fixnet · network tests |
 | `uo --git-ssh` · `--git-ssh-status` | GitHub SSH key wizard · status |
-| `uo --ssh-server` | installs openssh-server, enables + starts the service now (survives reboots), opens UFW when the firewall is active but port 22 is closed, then verifies for real and prints the exact `ssh user@ip` connect line — refuses honestly before prompting on containers/WSL1 without systemd (v7.18.7) |
+| `uo --ssh-server` | installs openssh-server, enables + starts the service now (survives reboots), offers to open UFW when the firewall is active but port 22 is closed (declining leaves the firewall untouched, v7.18.8), then verifies for real and prints the exact `ssh user@ip` connect line — refuses honestly before prompting on containers/WSL1 without systemd (v7.18.7) |
 | `uo --ssh-server-status` | read-only SSH server report: installed?, service state, listening port, firewall verdict + connect line |
 | `uo --log` · `--log-clear` | show · delete the activity log |
 | `uo --config-show` · `--config-example` | inspect the effective config · print an annotated template (v7.8) |
@@ -252,7 +252,7 @@ uo --swappiness 10                               # the desktop sweet spot
 
 1. The archive is extracted and the **main executable is detected** (priority: AppImage → name match → single candidate → manual choice) — Electron/JVM helper binaries (`chrome_crashpad_handler`, `jspawnhelper`, …) are automatically skipped
 2. The **package architecture is checked** against your system — wrong downloads (e.g. arm64 on x86_64) are caught *before* install
-3. **Missing dependencies** are discovered with `readelf` — statically, never by executing the downloaded binary (`ldd` runs its loader) — and installed automatically
+3. **Missing dependencies** are discovered with `readelf` — statically, never by executing the downloaded binary (`ldd` runs its loader) — and installed automatically (v7.18.8)
 4. The app lands in `/opt/<name>` with a terminal shortcut and a spec-compliant `.desktop` file
 5. It is registered in the **registry** — so updates find it, and removal cleans up every trace
 
@@ -518,7 +518,7 @@ ubuntu-optimizer/
 |---|---|
 | `bash -n` syntax check | ✅ all 35 shell files |
 | ShellCheck (strict) | ✅ zero findings — enforced in CI |
-| bats unit tests | ✅ 362 / 362 passing |
+| bats unit tests | ✅ 594 / 594 passing |
 | `install.sh --check` | ✅ self-health verification built in |
 | GitHub Actions CI | ✅ every push & pull request |
 

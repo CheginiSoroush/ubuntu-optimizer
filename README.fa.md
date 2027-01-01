@@ -12,10 +12,10 @@
 
 [![CI](https://github.com/CheginiSoroush/ubuntu-optimizer/actions/workflows/lint.yml/badge.svg)](https://github.com/CheginiSoroush/ubuntu-optimizer/actions/workflows/lint.yml)
 [![Website](https://img.shields.io/website?url=https%3A%2F%2Fcheginisoroush.github.io%2Fubuntu-optimizer&logo=github&label=website)](https://cheginisoroush.github.io/ubuntu-optimizer/)
-[![Version](https://img.shields.io/badge/version-v7.18.7-E95420?logo=ubuntu)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v7.18.8-E95420?logo=ubuntu)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-007EC6)](LICENSE)
 ![ShellCheck](https://img.shields.io/badge/ShellCheck-clean-brightgreen)
-![Tests](https://img.shields.io/badge/bats-582%20%2F%20582-brightgreen)
+![Tests](https://img.shields.io/badge/bats-594%20%2F%20594-brightgreen)
 ![Bash](https://img.shields.io/badge/made%20with-Bash-4EAA25?logo=gnubash&logoColor=white)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/CheginiSoroush/badge.svg)](https://hub.xerj.org/contributors/CheginiSoroush)
 
@@ -212,7 +212,7 @@ uo --profile server -y             # اعمال بدون سؤال
 | `uo --list-apps` · `--snap-clean` | فهرست برنامه‌ها · پاک‌سازی نسخه‌های قدیمی snap |
 | `uo --fixnet` · `--fixnet-run` · `--test` | ساخت · اجرای fixnet · تست‌های شبکه |
 | `uo --git-ssh` · `--git-ssh-status` | ویزارد کلید SSH گیت‌هاب · وضعیت |
-| `uo --ssh-server` | نصب openssh-server، فعال‌سازی و اجرای فوری سرویس (پس از ریبوت هم می‌ماند)، باز کردن UFW وقتی فایروال فعال است ولی پورت ۲۲ بسته است، سپس تأیید واقعی و چاپ دستور دقیق `ssh user@ip` — روی کانتینر/WSL1 بدون systemd قبل از هر پرسش صادقانه رد می‌کند (v7.18.7) |
+| `uo --ssh-server` | نصب openssh-server، فعال‌سازی و اجرای فوری سرویس (پس از ریبوت هم می‌ماند)، پیشنهاد باز کردن UFW وقتی فایروال فعال است ولی پورت ۲۲ بسته است (رد کردنِ پیشنهاد، فایروال را دست‌نخورده می‌گذارد؛ v7.18.8)، سپس تأیید واقعی و چاپ دستور دقیق `ssh user@ip` — روی کانتینر/WSL1 بدون systemd قبل از هر پرسش صادقانه رد می‌کند (v7.18.7) |
 | `uo --ssh-server-status` | گزارش فقط-خواندنی سرور SSH: نصب؟ وضعیت سرویس، پورت شنونده، حکم فایروال + خط اتصال |
 | `uo --log` · `--log-clear` | نمایش · حذف گزارش فعالیت |
 | `uo -y` · `--no-color` · `--no-log` | تأیید خودکار · خروجی ساده · ثبت‌نکردن گزارش |
@@ -249,7 +249,7 @@ uo --fix-appimage-sandbox zcode                  # همان فیکس فقط با
 
 1. آرشیو باز می‌شود و **فایل اجرایی اصلی تشخیص داده می‌شود** (اولویت: AppImage → تطابق نام → تنها گزینه → انتخاب دستی) — فایل‌های کمکی Electron/JVM مثل `chrome_crashpad_handler` و `jspawnhelper` خودکار نادیده گرفته می‌شوند
 2. **معماری بسته** با سیستم شما مقایسه می‌شود — دانلودهای اشتباه (مثلاً arm64 روی x86_64) *قبل از نصب* شناسایی می‌شوند
-3. **وابستگی‌های غایب** با `readelf` پیدا و خودکار نصب می‌شوند — به‌صورت ایستا و بدون اجرای باینری دانلودشده (برخلاف `ldd` که لودر آن را اجرا می‌کند)
+3. **وابستگی‌های غایب** با `readelf` پیدا و خودکار نصب می‌شوند — به‌صورت ایستا و بدون اجرای باینری دانلودشده (برخلاف `ldd` که لودر آن را اجرا می‌کند) (v7.18.8)
 4. برنامه در `/opt/<name>` با میان‌بر ترمینال و فایل `.desktop` استاندارد نصب می‌شود
 5. در **رجیستری** ثبت می‌شود — تا به‌روزرسانی‌ها آن را پیدا کنند و حذف، همهٔ ردها را پاک کند
 
