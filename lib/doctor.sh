@@ -85,29 +85,32 @@ doctor_terminal_cmd() {
 # A dynamic binary without GUI libraries, or a static non-script binary
 # (Go/Rust CLI), is treated as a TUI/CLI tool → true; everything else is
 # GUI-safe → false. Electron-style launcher scripts are resolved to their
-# .bin sibling before the ldd check.
+# .bin sibling before the readelf check.
 #
 # Globals:   DOCTOR_GUI_LIBS (read)
 # Arguments: $1 — executable path
 # Returns:   0 — always; prints true or false
 # ───────────────────────────────────────────────────────────────────────────────
 doctor_terminal_flag() {   # $1=executable path → output: true|false
-    local check_bin="$1" ldd_out sibling
+    local check_bin="$1" needed sibling
     # A launcher script → the real binary is the .bin sibling (Electron pattern)
     if head -c 2 "$check_bin" 2>/dev/null | grep -q '#!'; then
         sibling=$(find "$(dirname "$check_bin")" -maxdepth 1 -type f \
                   -name "$(basename "$check_bin").bin" 2>/dev/null | head -1)
         [ -n "$sibling" ] && check_bin="$sibling"
     fi
-    ldd_out=$(ldd "$check_bin" 2>&1 || true)
-    if printf '%s' "$ldd_out" | grep -q "not a dynamic executable"; then
+    # readelf instead of ldd — ldd runs the binary's dynamic loader, i.e.
+    # executes untrusted code; readelf reads the same facts statically
+    # (transitively: binary_lib_walk follows NEEDED entries)
+    needed=$(binary_lib_walk "$check_bin" | cut -f1)
+    if [ -z "$needed" ]; then
         # Static binary — not a script → almost certainly a CLI/TUI tool
         if ! head -c 2 "$check_bin" 2>/dev/null | grep -q '#!'; then
             printf 'true'
         else
             printf 'false'
         fi
-    elif ! printf '%s' "$ldd_out" | grep -qE "$DOCTOR_GUI_LIBS"; then
+    elif ! grep -qE "$DOCTOR_GUI_LIBS" <<< "$needed"; then
         # Dynamic binary without GUI libraries → TUI/CLI
         printf 'true'
     else
@@ -229,8 +232,8 @@ doctor_check_targz() {   # $1=name $2=ver $3=dir $4=exec $5=desktop $6=source
         repairs="${repairs:+$repairs, }command symlink"
     fi
 
-    # 6) Shared-library dependencies
-    if ldd "$exec_path" 2>/dev/null | grep -q "not found"; then
+    # 6) Shared-library dependencies (readelf — nothing is executed)
+    if [ -n "$(binary_missing_libs "$exec_path")" ]; then
         info "  $name: missing shared libraries — attempting repair..."
         if ! fix_binary_deps "$exec_path"; then
             doctor_result "broken" "$name" "missing libraries could not be installed (details above)"

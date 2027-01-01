@@ -168,6 +168,26 @@ teardown() {
     [ -z "$SU_REMOTE_BRANCH" ]
 }
 
+@test "selfupdate_fetch_remote_version: the token travels via stdin, never curl's argv" {
+    stub="$TEST_HOME/bin"
+    mkdir -p "$stub"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$ARGV_LOG"\ncat > "$STDIN_LOG"\nprintf "readonly SCRIPT_VERSION=\\"9.9\\"\\n"\n' > "$stub/curl"
+    chmod +x "$stub/curl"
+    ARGV_LOG="$TEST_HOME/argv.log"; : > "$ARGV_LOG"
+    STDIN_LOG="$TEST_HOME/stdin.log"; : > "$STDIN_LOG"
+    local rc=0
+    ( export GH_TOKEN="ghp_selfupdate-argv-token" PATH="$stub:$PATH" ARGV_LOG STDIN_LOG
+      selfupdate_fetch_remote_version || exit 9
+      [ "$SU_REMOTE_VERSION" = "9.9" ] || exit 8 ) || rc=$?
+    [ "$rc" -eq 0 ]
+    # the header was handed over through curl's stdin …
+    grep -q '^header = "Authorization: Bearer ghp_selfupdate-argv-token"$' "$STDIN_LOG"
+    grep -q -- "-K -" "$ARGV_LOG"
+    # … and never in the process arguments a 'ps' would show
+    ! grep -q "ghp_selfupdate-argv-token" "$ARGV_LOG"
+    ! grep -q "Authorization" "$ARGV_LOG"
+}
+
 # ---------- selfupdate_cache_read / selfupdate_cache_write ----------
 
 @test "selfupdate_cache_write then selfupdate_cache_read round-trips the check state" {

@@ -70,7 +70,9 @@ selfupdate_version_newer() {
 # detection: main first, then master) with the same curl timeouts the GitHub
 # module uses and extracts the SCRIPT_VERSION line. GH_TOKEN/GITHUB_TOKEN are
 # honoured for raw requests too (a fine-grained token may be required for
-# private forks; the public repository works anonymously).
+# private forks; the public repository works anonymously) — the token is
+# piped to curl through stdin (-K -), never through its argv, so it cannot
+# show up in a process listing.
 #
 # Globals:   SELFUPDATE_REPO (read)
 #            SU_REMOTE_VERSION, SU_REMOTE_BRANCH — written
@@ -89,15 +91,21 @@ selfupdate_fetch_remote_version() {
         sudo apt install -y curl > /dev/null 2>&1 || { failure "Failed to install curl."; return 1; }
     fi
 
-    local branch raw auth=()
+    local branch raw auth=() auth_cfg=""
+    # The token must never appear in a process listing: it travels through
+    # curl's stdin as a config stream ("-K -"), never in curl's argv —
+    # printf is a builtin, so it is nobody's command line. (Update logic
+    # untouched: same branches, same URL, same timeouts, same parsing.)
     if [ -n "${GH_TOKEN:-}" ]; then
-        auth=(-H "Authorization: Bearer ${GH_TOKEN}")
+        auth=(-K -)
+        auth_cfg="header = \"Authorization: Bearer ${GH_TOKEN}\""
     elif [ -n "${GITHUB_TOKEN:-}" ]; then
-        auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+        auth=(-K -)
+        auth_cfg="header = \"Authorization: Bearer ${GITHUB_TOKEN}\""
     fi
 
     for branch in main master; do
-        raw=$(curl -fsSL --connect-timeout "${SU_CONNECT_TIMEOUT:-15}" --max-time "${SU_MAX_TIMEOUT:-30}" "${auth[@]}" \
+        raw=$(printf '%s\n' "$auth_cfg" | curl -fsSL --connect-timeout "${SU_CONNECT_TIMEOUT:-15}" --max-time "${SU_MAX_TIMEOUT:-30}" "${auth[@]}" \
             "https://raw.githubusercontent.com/${SELFUPDATE_REPO}/${branch}/lib/common.sh" 2>/dev/null) || continue
         SU_REMOTE_VERSION=$(sed -n 's/^readonly SCRIPT_VERSION="\([^"]*\)".*/\1/p' <<< "$raw")
         if [ -n "$SU_REMOTE_VERSION" ]; then

@@ -181,6 +181,129 @@ make_fixture() {   # $1=parent dir  $2=top-level folder name
     [ -z "$output" ]
 }
 
+# ---------- binary_lib_walk / binary_missing_libs (readelf, never ldd) ----------
+#
+# The dependency check must never execute the inspected binary (the old
+# `ldd` probe ran its dynamic loader). The stubs below mirror real tool
+# output closely enough to exercise the whole static resolution chain:
+# readelf -d emits canned NEEDED/RUNPATH sections keyed on the file's
+# basename, ldconfig -p a cache that only knows libc.so.6 and libdep.so.3.
+
+write_readelf_env() {
+    cat > "$STUB_BIN/readelf" << 'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = "-d" ] || exit 0
+case "${2##*/}" in
+    app)         printf ' (NEEDED)  Shared library: [libc.so.6]\n (NEEDED)  Shared library: [libfoo.so.1]\n (NEEDED)  Shared library: [libbar.so.2]\n (RUNPATH)  Library runpath: [$ORIGIN/lib]\n' ;;
+    libfoo.so.1) printf ' (NEEDED)  Shared library: [libdep.so.3]\n' ;;
+esac
+exit 0
+EOF
+    chmod +x "$STUB_BIN/readelf"
+    cat > "$STUB_BIN/ldconfig" << 'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = "-p" ] || exit 0
+printf '        libc.so.6 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libc.so.6\n'
+printf '        libdep.so.3 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libdep.so.3\n'
+exit 0
+EOF
+    chmod +x "$STUB_BIN/ldconfig"
+}
+
+make_walk_fixture() {   # $1=dir — an "app" whose bundled libfoo.so.1 lives in ./lib
+    mkdir -p "$1/lib"
+    : > "$1/lib/libfoo.so.1"
+    : > "$1/app"
+}
+
+@test "binary_lib_walk: cache, \$ORIGIN rpath and transitive NEEDED, resolved or flagged" {
+    write_readelf_env
+    make_walk_fixture "$TEST_HOME/appdir"
+    PATH="$STUB_BIN:$PATH" run binary_lib_walk "$TEST_HOME/appdir/app"
+    [ "$status" -eq 0 ]
+    # four unique libraries: libc (cache), libfoo (rpath bundle), libbar
+    # (nowhere), libdep (pulled transitively through libfoo, cache)
+    [ "$(wc -l <<< "$output")" -eq 4 ]
+    grep -qF $'libc.so.6\t/usr/lib/x86_64-linux-gnu/libc.so.6' <<< "$output"
+    grep -qF $'libfoo.so.1\t'"$TEST_HOME/appdir/lib/libfoo.so.1" <<< "$output"
+    grep -qF $'libdep.so.3\t/usr/lib/x86_64-linux-gnu/libdep.so.3' <<< "$output"
+    grep -qF $'libbar.so.2\t' <<< "$output"
+}
+
+@test "binary_missing_libs: only the library that resolves nowhere is reported" {
+    write_readelf_env
+    make_walk_fixture "$TEST_HOME/appdir"
+    PATH="$STUB_BIN:$PATH" run binary_missing_libs "$TEST_HOME/appdir/app"
+    [ "$status" -eq 0 ]
+    [ "$output" = "libbar.so.2" ]
+}
+
+@test "binary_missing_libs: scripts, static binaries and a missing readelf are empty, never errors" {
+    write_readelf_env
+    printf '#!/bin/sh\necho hi\n' > "$TEST_HOME/launcher"
+    PATH="$STUB_BIN:$PATH" run binary_missing_libs "$TEST_HOME/launcher"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    # the stub prints no dynamic section for anything but app/libfoo — a
+    # static binary reads the same way
+    printf 'ELF-but-no-dynamic-section' > "$TEST_HOME/static-bin"
+    PATH="$STUB_BIN:$PATH" run binary_missing_libs "$TEST_HOME/static-bin"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    # machines without binutils degrade to "nothing missing"
+    mkdir -p "$TEST_HOME/no-tools"
+    out=$(PATH="$TEST_HOME/no-tools" binary_missing_libs "$TEST_HOME/appdir/app")
+    [ -z "$out" ]
+}
+
+@test "fix_binary_deps: resolves the .bin sibling, maps candidates, installs, re-verifies" {
+    # readelf keyed on the .bin sibling: one missing library, libfuse.so.2
+    cat > "$STUB_BIN/readelf" << 'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = "-d" ] || exit 0
+case "${2##*/}" in
+    myapp.bin) printf ' (NEEDED)  Shared library: [libfuse.so.2]\n' ;;
+esac
+exit 0
+EOF
+    chmod +x "$STUB_BIN/readelf"
+    # the cache gains libfuse.so.2 only after the deb is installed
+    cat > "$STUB_BIN/ldconfig" << 'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = "-p" ] || exit 0
+[ -f "$FUSE_NOW_PRESENT" ] && printf '        libfuse.so.2 (libc6,x86-64) => /lib/x86_64-linux-gnu/libfuse.so.2\n'
+exit 0
+EOF
+    chmod +x "$STUB_BIN/ldconfig"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_BIN/apt-cache"
+    chmod +x "$STUB_BIN/apt-cache"
+
+    mkdir -p "$TEST_HOME/appdir"
+    printf '#!/usr/bin/env bash\nexec "$0.bin" "$@"\n' > "$TEST_HOME/appdir/myapp"
+    : > "$TEST_HOME/appdir/myapp.bin"
+
+    FUSE_NOW_PRESENT="$TEST_HOME/fuse-present"
+    export FUSE_NOW_PRESENT
+    MSG_LOG="$TEST_HOME/msg.log"; : > "$MSG_LOG"
+    warn()    { printf '%s\n' "$*" >> "$MSG_LOG"; }
+    success() { printf '%s\n' "$*" >> "$MSG_LOG"; }
+    failure() { printf '%s\n' "$*" >> "$MSG_LOG"; }
+    info()    { printf '%s\n' "$*" >> "$MSG_LOG"; }
+    sudo() {
+        printf 'sudo %s\n' "$*" >> "$SUDO_LOG"
+        case "$*" in "apt install -y libfuse2t64"*) : > "$FUSE_NOW_PRESENT" ;; esac
+        return 0
+    }
+
+    PATH="$STUB_BIN:$PATH" run fix_binary_deps "$TEST_HOME/appdir/myapp"
+    [ "$status" -eq 0 ]
+    grep -q "These libraries are missing from the system:" "$MSG_LOG"
+    grep -q "• libfuse.so.2" <<< "$output"
+    grep -q "Installed: libfuse2t64" "$MSG_LOG"
+    grep -q "All dependencies are satisfied." "$MSG_LOG"
+    grep -q "sudo apt install -y libfuse2t64" "$SUDO_LOG"
+}
+
 # ---------- targz_install_from_file (the shared engine) ----------
 
 @test "targz_install_from_file installs a real fixture with every privileged step intercepted" {
@@ -686,4 +809,92 @@ make_fixture() {   # $1=parent dir  $2=top-level folder name
     [ "$status" -eq 0 ]
     grep -q "built for ARM" "$INFO_LOG"
     grep -q "Cancelled — nothing was installed" "$INFO_LOG"
+}
+
+# ---------- appimage_squashfs_offset / appimage_extract_icon ----------
+#
+# The icon must come out of the AppImage WITHOUT the AppImage ever running
+# (the old flow executed it with --appimage-extract). The unsquashfs stub
+# mimics the real tool closely enough to prove the static flow: "-s -o N"
+# validates a superblock at N — only the true magic offset passes — and
+# extraction mode unpacks a canned tree into -d.
+
+# runtime junk, a decoy 'hsqs' inside it (4096-aligned — alignment alone
+# would pick the WRONG spot), then the real image at 8192
+make_appimage_fixture() {   # $1=path
+    { head -c 4096 /dev/zero; printf 'hsqs'; head -c 4092 /dev/zero; printf 'hsqs-real-image-data'; } > "$1"
+}
+
+write_unsquashfs_stub() {   # $1=the one offset whose superblock validates
+    cat > "$STUB_BIN/unsquashfs" << EOF
+#!/usr/bin/env bash
+printf 'unsquashfs %s\n' "\$*" >> "\$UNSQUASHFS_LOG"
+mode=""; off=""; dest=""
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -s) mode=probe ;;
+        -o) off="\$2"; shift ;;
+        -d) dest="\$2"; shift ;;
+    esac
+    shift
+done
+if [ "\$mode" = "probe" ]; then
+    [ "\$off" = "$1" ] && exit 0
+    exit 1
+fi
+# the real tool unpacks straight into -d DIR (no extra nesting)
+mkdir -p "\$dest/usr/share/icons/hicolor/512x512/apps"
+printf 'tiny'   > "\$dest/tiny.png"
+printf 'bigger' > "\$dest/usr/share/icons/hicolor/512x512/apps/app.png"
+exit 0
+EOF
+    chmod +x "$STUB_BIN/unsquashfs"
+}
+
+@test "appimage_squashfs_offset: superblock validation skips decoy magic bytes" {
+    AI="$TEST_HOME/app.AppImage"
+    make_appimage_fixture "$AI"
+    write_unsquashfs_stub 8192
+    UNSQUASHFS_LOG="$TEST_HOME/unsquashfs.log"; : > "$UNSQUASHFS_LOG"
+    export UNSQUASHFS_LOG
+    PATH="$STUB_BIN:$PATH" run appimage_squashfs_offset "$AI"
+    [ "$status" -eq 0 ]
+    [ "$output" = "8192" ]
+    # the decoy at 4096 was probed and rejected before the real image won
+    grep -q -- "-s -o 4096" "$UNSQUASHFS_LOG"
+    grep -q -- "-s -o 8192" "$UNSQUASHFS_LOG"
+}
+
+@test "appimage_squashfs_offset: no squashfs → empty output, never an error" {
+    printf 'plain-elf-junk-without-any-magic' > "$TEST_HOME/notan.AppImage"
+    PATH="$STUB_BIN:$PATH" run appimage_squashfs_offset "$TEST_HOME/notan.AppImage"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "appimage_extract_icon: unpacks statically and picks the largest png" {
+    AI="$TEST_HOME/app.AppImage"
+    make_appimage_fixture "$AI"
+    write_unsquashfs_stub 8192
+    UNSQUASHFS_LOG="$TEST_HOME/unsquashfs.log"; : > "$UNSQUASHFS_LOG"
+    export UNSQUASHFS_LOG
+    WORK="$TEST_HOME/work"; mkdir -p "$WORK"
+    PATH="$STUB_BIN:$PATH" run appimage_extract_icon "$AI" "$WORK"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$WORK/root/usr/share/icons/hicolor/512x512/apps/app.png" ]
+    # extraction used the computed offset — the AppImage itself never ran
+    grep -q -- "-o 8192 -d $WORK/root $AI" "$UNSQUASHFS_LOG"
+    ! grep -q -- "--appimage-extract" "$UNSQUASHFS_LOG"
+}
+
+@test "appimage_extract_icon: no unsquashfs anywhere → no icon, the install still continues" {
+    printf 'junk' > "$TEST_HOME/app.AppImage"
+    command() {   # neither check finds the tool, apt cannot help either
+        if [ "$1" = "-v" ] && [ "$2" = "unsquashfs" ]; then return 1; fi
+        builtin command "$@"
+    }
+    run appimage_extract_icon "$TEST_HOME/app.AppImage" "$TEST_HOME/work"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    grep -q "sudo apt install -y squashfs-tools" "$SUDO_LOG"
 }
