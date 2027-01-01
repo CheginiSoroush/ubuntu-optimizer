@@ -91,22 +91,35 @@ gh_db_has() {   # $1=name
 }
 
 # ───────────────────────────────────────────────────────────────────────────────
-# gh_set_auth() — build the curl auth arguments from an optional token
+# gh_set_auth() — build the curl auth plumbing from an optional token
 #
-# Prefers GH_TOKEN, then GITHUB_TOKEN, and fills GH_CURL_AUTH with a Bearer
-# header accordingly. A token raises the API rate limit from 60/hour (per
-# IP) to 5000/hour (per token). Auth is only sent to api.github.com —
-# release asset downloads stay anonymous (they are not rate-limited).
+# Prefers GH_TOKEN, then GITHUB_TOKEN. A token raises the API rate limit
+# from 60/hour (per IP) to 5000/hour (per token). Auth is only sent to
+# api.github.com — release asset downloads stay anonymous (they are not
+# rate-limited).
+#
+# The token must never appear in a process listing: '-H "Authorization:
+# Bearer …"' would ride in curl's argv, visible to every 'ps' on the
+# machine. Instead curl receives it through its stdin as a config stream:
+# GH_CURL_AUTH carries only the harmless "-K -" flag, and the header text
+# lives in GH_CURL_AUTH_CONFIG, which the caller pipes into curl. printf
+# is a shell builtin, so the token never becomes a child's argv either.
 #
 # Globals:   GH_TOKEN, GITHUB_TOKEN — read (optional environment variables)
-#            GH_CURL_AUTH — written; curl argument array (empty when anonymous)
+#            GH_CURL_AUTH — written; curl argument array ("-K -", empty
+#                           when anonymous)
+#            GH_CURL_AUTH_CONFIG — written; the curl config line with the
+#                           Bearer header (empty when anonymous)
 # ───────────────────────────────────────────────────────────────────────────────
 gh_set_auth() {
     GH_CURL_AUTH=()
+    GH_CURL_AUTH_CONFIG=""
     if [ -n "${GH_TOKEN:-}" ]; then
-        GH_CURL_AUTH=(-H "Authorization: Bearer ${GH_TOKEN}")
+        GH_CURL_AUTH=(-K -)
+        GH_CURL_AUTH_CONFIG="header = \"Authorization: Bearer ${GH_TOKEN}\""
     elif [ -n "${GITHUB_TOKEN:-}" ]; then
-        GH_CURL_AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+        GH_CURL_AUTH=(-K -)
+        GH_CURL_AUTH_CONFIG="header = \"Authorization: Bearer ${GITHUB_TOKEN}\""
     fi
     return 0
 }
@@ -195,7 +208,9 @@ gh_rate_limit_wait_secs() {
 # failure both are still set for the caller to inspect. Permanent client
 # errors (404, 401, ...) return immediately without sleeping.
 #
-# Globals:   GH_CURL_AUTH — auth arguments consumed
+# Globals:   GH_CURL_AUTH — auth arguments consumed (the "-K -" stdin flag)
+#            GH_CURL_AUTH_CONFIG — the optional Bearer header, piped into
+#            curl's stdin so it never appears in a process listing
 #            UO_GH_RETRIES, UO_GH_BACKOFF_MAX, UO_GH_RATELIMIT_MAX_WAIT —
 #            read (optional tuning knobs)
 #            GH_API_BODY, GH_API_CODE — written
@@ -217,7 +232,8 @@ gh_api_get() {
     body=$(mktemp) || { rm -f "$hdr"; return 1; }
 
     for (( attempt = 1; attempt <= retries; attempt++ )); do
-        code=$(curl -sS -D "$hdr" -o "$body" --connect-timeout 15 --max-time 30 \
+        # the optional auth header travels through stdin (-K -), never argv
+        code=$(printf '%s\n' "$GH_CURL_AUTH_CONFIG" | curl -sS -D "$hdr" -o "$body" --connect-timeout 15 --max-time 30 \
             "${GH_CURL_AUTH[@]}" -w '%{http_code}' "$url" 2>/dev/null)
         GH_API_BODY=$(cat "$body" 2>/dev/null)
         [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"

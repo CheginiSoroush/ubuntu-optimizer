@@ -399,3 +399,55 @@ teardown() {
     # capped backoff: 1, 2, 4, 8, 8
     [ "$(cat "$TEST_HOME/slept")" = "$(printf '1\n2\n4\n8\n8')" ]
 }
+
+# ---------- gh_set_auth / token transport (never in a process listing) ----------
+
+@test "gh_set_auth: GH_TOKEN wins, GITHUB_TOKEN is the fallback, none stays anonymous" {
+    GH_TOKEN="ghp_unit-first-token"
+    gh_set_auth
+    [ "${GH_CURL_AUTH[*]}" = "-K -" ]
+    [ "$GH_CURL_AUTH_CONFIG" = 'header = "Authorization: Bearer ghp_unit-first-token"' ]
+    unset GH_TOKEN
+
+    GITHUB_TOKEN="ghp_unit-second-token"
+    gh_set_auth
+    [ "${GH_CURL_AUTH[*]}" = "-K -" ]
+    [ "$GH_CURL_AUTH_CONFIG" = 'header = "Authorization: Bearer ghp_unit-second-token"' ]
+    unset GITHUB_TOKEN
+
+    gh_set_auth
+    [ "${#GH_CURL_AUTH[@]}" -eq 0 ]
+    [ -z "$GH_CURL_AUTH_CONFIG" ]
+}
+
+@test "gh_api_get: the token reaches curl via stdin (-K -), never its argv" {
+    stubdir="$TEST_HOME/bin"
+    mkdir -p "$stubdir"
+    {
+        printf '%s\n' '#!/usr/bin/env bash'
+        printf '%s\n' 'other=""'
+        printf '%s\n' 'while [ $# -gt 0 ]; do case "$1" in -D) h="$2"; shift 2;; -o) b="$2"; shift 2;; *) other="$other $1"; shift;; esac; done'
+        printf '%s\n' 'printf "%s\n" "$other" >> "$ARGV_LOG"'
+        printf '%s\n' 'cat > "$STDIN_LOG"'
+        printf '%s\n' 'printf "X-Ok: 1\r\n\r\n" > "$h"'
+        printf '%s\n' 'printf "%s" "{\"tag_name\":\"v9\"}" > "$b"'
+        printf '%s\n' 'echo 200'
+    } > "$stubdir/curl"
+    chmod +x "$stubdir/curl"
+    ARGV_LOG="$TEST_HOME/argv.log"; : > "$ARGV_LOG"
+    STDIN_LOG="$TEST_HOME/stdin.log"; : > "$STDIN_LOG"
+    run env PATH="$stubdir:$PATH" ARGV_LOG="$ARGV_LOG" STDIN_LOG="$STDIN_LOG" \
+        GH_TOKEN="ghp_unit-argv-token" bash -c '
+        source "'"$BATS_TEST_DIRNAME"'/../lib/github.sh"
+        info(){ :; }; warn(){ :; }
+        gh_set_auth
+        gh_api_get "https://api.github.com/repos/o/r/releases/latest" && echo "OK:$GH_API_CODE"'
+    [ "$status" -eq 0 ]
+    grep -q "OK:200" <<< "$output"
+    # the header was handed over through curl's stdin …
+    grep -q '^header = "Authorization: Bearer ghp_unit-argv-token"$' "$STDIN_LOG"
+    grep -q -- "-K -" "$ARGV_LOG"
+    # … and nothing token-shaped ever appeared in the process arguments
+    ! grep -q "ghp_unit-argv-token" "$ARGV_LOG"
+    ! grep -q "Authorization" "$ARGV_LOG"
+}
